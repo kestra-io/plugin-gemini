@@ -21,13 +21,16 @@ import io.kestra.core.http.client.configurations.ProxyConfiguration;
 import io.kestra.core.junit.annotations.KestraTest;
 import io.kestra.core.models.property.Property;
 import io.kestra.core.runners.RunContextFactory;
+import io.kestra.core.utils.IdUtils;
 
 import jakarta.inject.Inject;
 
 import static org.hamcrest.MatcherAssert.assertThat;
 import static org.hamcrest.Matchers.contains;
 import static org.hamcrest.Matchers.containsString;
+import static org.hamcrest.Matchers.instanceOf;
 import static org.hamcrest.Matchers.is;
+import static org.hamcrest.Matchers.lessThanOrEqualTo;
 import static org.hamcrest.Matchers.nullValue;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 
@@ -77,7 +80,7 @@ class ProxySupportTest {
 
     private TextCompletion task(ProxyConfiguration proxy) {
         return TextCompletion.builder()
-            .id("text")
+            .id(IdUtils.create())
             .type(TextCompletion.class.getName())
             .apiKey(Property.ofValue("key"))
             .model(Property.ofValue("gemini-test"))
@@ -107,6 +110,26 @@ class ProxySupportTest {
         }
 
         assertThat(seenAuthHeaders, contains("none", EXPECTED_AUTH));
+    }
+
+    @Test
+    void wrongPasswordSurfacesActionableError() throws Exception {
+        var task = task(httpProxy(USER, "wrong-pass"));
+        var options = task.proxyOptions(runContextFactory.of());
+
+        var thrown = assertThrows(RuntimeException.class, () -> {
+            try (var client = AbstractGemini.buildClient("key", options, Optional.of(HttpOptions.builder().baseUrl("http://gemini.test").build()))) {
+                client.models.generateContent("gemini-test", "hi", null);
+            }
+        });
+
+        var translated = task.translateProxyFailure(thrown);
+        assertThat(translated, instanceOf(IllegalStateException.class));
+        assertThat(translated.getMessage(), containsString("proxy.username"));
+        assertThat(translated.getMessage(), containsString("proxy.password"));
+        assertThat(translated.getMessage().contains("wrong-pass"), is(false));
+        // SDK retries are bounded: the call must give up instead of looping on 407.
+        assertThat(seenAuthHeaders.size(), lessThanOrEqualTo(10));
     }
 
     @Test
@@ -154,14 +177,17 @@ class ProxySupportTest {
     @Test
     void oauthTransportAuthenticatesToProxy() throws Exception {
         var resolved = task(httpProxy(USER, PASSWORD)).resolveProxy(runContextFactory.of()).orElseThrow();
-        var transport = AbstractGemini.proxiedTransportFactory(resolved).create();
+        try (var factory = AbstractGemini.proxiedTransportFactory(resolved)) {
+            var transport = factory.create();
+            assertThat(factory.create() == transport, is(true));
 
-        var response = transport.createRequestFactory()
-            .buildGetRequest(new GenericUrl("http://oauth.test/token"))
-            .execute();
+            var response = transport.createRequestFactory()
+                .buildGetRequest(new GenericUrl("http://oauth.test/token"))
+                .execute();
 
-        assertThat(response.parseAsString(), is(BODY));
-        assertThat(seenAuthHeaders, contains("none", EXPECTED_AUTH));
+            assertThat(response.parseAsString(), is(BODY));
+            assertThat(seenAuthHeaders, contains("none", EXPECTED_AUTH));
+        }
     }
 
     @Test

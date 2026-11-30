@@ -134,6 +134,8 @@ public class StructuredOutputCompletion extends AbstractGemini implements Runnab
             return StructuredOutputCompletion.Output.builder()
                 .predictions(predictions)
                 .build();
+        } catch (RuntimeException e) {
+            throw translateProxyFailure(e);
         }
     }
 

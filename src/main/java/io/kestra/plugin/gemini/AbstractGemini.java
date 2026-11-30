@@ -1,5 +1,6 @@
 package io.kestra.plugin.gemini;
 
+import java.io.Closeable;
 import java.io.IOException;
 import java.net.Proxy;
 import java.util.List;
@@ -15,10 +16,12 @@ import org.apache.hc.core5.http.HttpException;
 import org.apache.hc.core5.http.HttpHost;
 import org.apache.hc.core5.http.protocol.HttpContext;
 
+import com.google.api.client.http.HttpTransport;
 import com.google.api.client.http.apache.v5.Apache5HttpTransport;
 import com.google.auth.http.HttpTransportFactory;
 import com.google.auth.oauth2.GoogleCredentials;
 import com.google.genai.Client;
+import com.google.genai.errors.ApiException;
 import com.google.genai.types.*;
 
 import io.kestra.core.exceptions.IllegalVariableEvaluationException;
@@ -130,8 +133,35 @@ public abstract class AbstractGemini extends Task {
     }
 
     protected Client client(RunContext runContext) throws IllegalVariableEvaluationException {
-        var rApiKey = runContext.render(apiKey).as(String.class).orElseThrow();
+        var rApiKey = renderApiKey(runContext);
         return buildClient(rApiKey, proxyOptions(runContext), Optional.empty());
+    }
+
+    protected String renderApiKey(RunContext runContext) throws IllegalVariableEvaluationException {
+        return runContext.render(apiKey).as(String.class)
+            .orElseThrow(() -> new IllegalArgumentException("apiKey is required"));
+    }
+
+    /**
+     * Turns the SDK's opaque proxy 407 failure into an actionable error; any other failure is returned unchanged.
+     * Credentials are never part of the message.
+     */
+    protected RuntimeException translateProxyFailure(RuntimeException e) {
+        if (proxy == null) {
+            return e;
+        }
+        for (Throwable t = e; t != null; t = t.getCause() == t ? null : t.getCause()) {
+            // HTTPS goes through CONNECT and surfaces as a transport error; plain HTTP surfaces as an API error with code 407.
+            var proxyAuthFailed = (t instanceof ApiException api && api.code() == 407)
+                || (t.getMessage() != null && t.getMessage().contains("Failed to authenticate with proxy"));
+            if (proxyAuthFailed) {
+                return new IllegalStateException(
+                    "The proxy rejected the credentials (HTTP 407). Check proxy.username and proxy.password, and that the proxy accepts Basic authentication.",
+                    e
+                );
+            }
+        }
+        return e;
     }
 
     static Client buildClient(String rApiKey, Optional<ProxyOptions> proxyOptions, Optional<HttpOptions> httpOptions) {
@@ -141,31 +171,54 @@ public abstract class AbstractGemini extends Task {
         return builder.build();
     }
 
-    protected static GoogleCredentials proxiedApplicationDefaultCredentials(ResolvedProxy resolved) {
+    protected static GoogleCredentials proxiedApplicationDefaultCredentials(ProxiedTransportFactory transportFactory) {
         try {
-            return GoogleCredentials.getApplicationDefault(proxiedTransportFactory(resolved))
+            return GoogleCredentials.getApplicationDefault(transportFactory)
                 .createScoped(CLOUD_PLATFORM_SCOPE);
         } catch (IOException e) {
             throw new IllegalStateException("Failed to get application default credentials for Vertex AI: " + e.getMessage(), e);
         }
     }
 
-    static HttpTransportFactory proxiedTransportFactory(ResolvedProxy resolved) {
-        return () ->
-        {
-            var proxyHost = new HttpHost(resolved.host(), resolved.port());
-            var clientBuilder = Apache5HttpTransport.newDefaultHttpClientBuilder()
-                .setRoutePlanner(new MetadataBypassRoutePlanner(proxyHost));
-            if (resolved.hasCredentials()) {
-                var provider = new BasicCredentialsProvider();
-                provider.setCredentials(
-                    new AuthScope(resolved.host(), resolved.port()),
-                    new UsernamePasswordCredentials(resolved.username(), resolved.password().toCharArray())
-                );
-                clientBuilder.setDefaultCredentialsProvider(provider);
+    static ProxiedTransportFactory proxiedTransportFactory(ResolvedProxy resolved) {
+        return new ProxiedTransportFactory(resolved);
+    }
+
+    // Builds a single pooled transport lazily and shares it across create() calls; close() releases it.
+    static final class ProxiedTransportFactory implements HttpTransportFactory, Closeable {
+        private final ResolvedProxy resolved;
+        private Apache5HttpTransport transport;
+
+        ProxiedTransportFactory(ResolvedProxy resolved) {
+            this.resolved = resolved;
+        }
+
+        @Override
+        public synchronized HttpTransport create() {
+            if (transport == null) {
+                var proxyHost = new HttpHost(resolved.host(), resolved.port());
+                var clientBuilder = Apache5HttpTransport.newDefaultHttpClientBuilder()
+                    .setRoutePlanner(new MetadataBypassRoutePlanner(proxyHost));
+                if (resolved.hasCredentials()) {
+                    var provider = new BasicCredentialsProvider();
+                    provider.setCredentials(
+                        new AuthScope(resolved.host(), resolved.port()),
+                        new UsernamePasswordCredentials(resolved.username(), resolved.password().toCharArray())
+                    );
+                    clientBuilder.setDefaultCredentialsProvider(provider);
+                }
+                transport = new Apache5HttpTransport(clientBuilder.build());
             }
-            return new Apache5HttpTransport(clientBuilder.build());
-        };
+            return transport;
+        }
+
+        @Override
+        public synchronized void close() throws IOException {
+            if (transport != null) {
+                transport.shutdown();
+                transport = null;
+            }
+        }
     }
 
     // ADC reads tokens from the GCE/GKE metadata server, which is only reachable directly.

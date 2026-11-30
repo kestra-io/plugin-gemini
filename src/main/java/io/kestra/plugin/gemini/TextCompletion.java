@@ -110,6 +110,8 @@ public class TextCompletion extends AbstractGemini implements RunnableTask<TextC
             return TextCompletion.Output.builder()
                 .predictions(candidates.stream().map(Prediction::of).toList())
                 .build();
+        } catch (RuntimeException e) {
+            throw translateProxyFailure(e);
         }
     }
 

@@ -209,6 +209,8 @@ public class MultimodalCompletion extends AbstractGemini implements RunnableTask
             }
 
             return output.build();
+        } catch (RuntimeException e) {
+            throw translateProxyFailure(e);
         }
     }
 

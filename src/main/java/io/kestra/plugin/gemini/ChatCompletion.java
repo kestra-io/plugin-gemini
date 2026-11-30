@@ -111,6 +111,8 @@ public class ChatCompletion extends AbstractGemini implements RunnableTask<ChatC
             return Output.builder()
                 .predictions(candidates.stream().map(Prediction::of).toList())
                 .build();
+        } catch (RuntimeException e) {
+            throw translateProxyFailure(e);
         }
     }
 
