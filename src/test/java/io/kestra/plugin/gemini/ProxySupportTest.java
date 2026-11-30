@@ -14,6 +14,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
 import com.google.api.client.http.GenericUrl;
+import com.google.api.client.http.HttpResponseException;
 import com.google.genai.types.HttpOptions;
 import com.sun.net.httpserver.HttpServer;
 
@@ -187,6 +188,26 @@ class ProxySupportTest {
 
             assertThat(response.parseAsString(), is(BODY));
             assertThat(seenAuthHeaders, contains("none", EXPECTED_AUTH));
+        }
+    }
+
+    @Test
+    void oauthTransportWrongPasswordIsTranslated() throws Exception {
+        var task = task(httpProxy(USER, "wrong-pass"));
+        var resolved = task.resolveProxy(runContextFactory.of()).orElseThrow();
+        try (var factory = AbstractGemini.proxiedTransportFactory(resolved)) {
+            var request = factory.create().createRequestFactory()
+                .buildGetRequest(new GenericUrl("http://oauth.test/token"));
+            var httpFailure = assertThrows(HttpResponseException.class, request::execute);
+            assertThat(httpFailure.getStatusCode(), is(407));
+
+            // Vertex mode wraps the token failure; the cause-chain walk must still find the 407.
+            var translated = task.translateProxyFailure(new IllegalStateException("Failed to get credentials", httpFailure));
+            assertThat(translated, instanceOf(IllegalStateException.class));
+            assertThat(translated.getMessage(), containsString("proxy.username"));
+            assertThat(translated.getMessage(), containsString("proxy.password"));
+            assertThat(translated.getMessage().contains("wrong-pass"), is(false));
+            assertThat(translated.getCause().getCause(), is(httpFailure));
         }
     }
 

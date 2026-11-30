@@ -16,6 +16,7 @@ import org.apache.hc.core5.http.HttpException;
 import org.apache.hc.core5.http.HttpHost;
 import org.apache.hc.core5.http.protocol.HttpContext;
 
+import com.google.api.client.http.HttpResponseException;
 import com.google.api.client.http.HttpTransport;
 import com.google.api.client.http.apache.v5.Apache5HttpTransport;
 import com.google.auth.http.HttpTransportFactory;
@@ -142,17 +143,16 @@ public abstract class AbstractGemini extends Task {
             .orElseThrow(() -> new IllegalArgumentException("apiKey is required"));
     }
 
-    /**
-     * Turns the SDK's opaque proxy 407 failure into an actionable error; any other failure is returned unchanged.
-     * Credentials are never part of the message.
-     */
+    // Turns a proxy 407 failure into an actionable error (no credentials in the message); others are returned unchanged.
     protected RuntimeException translateProxyFailure(RuntimeException e) {
         if (proxy == null) {
             return e;
         }
         for (Throwable t = e; t != null; t = t.getCause() == t ? null : t.getCause()) {
             // HTTPS goes through CONNECT and surfaces as a transport error; plain HTTP surfaces as an API error with code 407.
+            // The Vertex OAuth token request goes through the Apache5 transport and fails with an HttpResponseException 407.
             var proxyAuthFailed = (t instanceof ApiException api && api.code() == 407)
+                || (t instanceof HttpResponseException hre && hre.getStatusCode() == 407)
                 || (t.getMessage() != null && t.getMessage().contains("Failed to authenticate with proxy"));
             if (proxyAuthFailed) {
                 return new IllegalStateException(
