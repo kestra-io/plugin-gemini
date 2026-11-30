@@ -149,8 +149,7 @@ public abstract class AbstractGemini extends Task {
             return e;
         }
         for (Throwable t = e; t != null; t = t.getCause() == t ? null : t.getCause()) {
-            // HTTPS goes through CONNECT and surfaces as a transport error; plain HTTP surfaces as an API error with code 407.
-            // The Vertex OAuth token request goes through the Apache5 transport and fails with an HttpResponseException 407.
+            // Proxy 407: ApiException (plain HTTP), HttpResponseException (Vertex OAuth via Apache5) or OkHttp CONNECT failure.
             var proxyAuthFailed = (t instanceof ApiException api && api.code() == 407)
                 || (t instanceof HttpResponseException hre && hre.getStatusCode() == 407)
                 || (t.getMessage() != null && t.getMessage().contains("Failed to authenticate with proxy"));
