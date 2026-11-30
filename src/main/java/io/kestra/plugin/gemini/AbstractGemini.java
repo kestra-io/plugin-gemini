@@ -2,7 +2,10 @@ package io.kestra.plugin.gemini;
 
 import java.io.Closeable;
 import java.io.IOException;
+import java.net.HttpURLConnection;
+import java.net.InetSocketAddress;
 import java.net.Proxy;
+import java.net.URL;
 import java.util.List;
 import java.util.Optional;
 import java.util.Set;
@@ -19,6 +22,7 @@ import org.apache.hc.core5.http.protocol.HttpContext;
 import com.google.api.client.http.HttpResponseException;
 import com.google.api.client.http.HttpTransport;
 import com.google.api.client.http.apache.v5.Apache5HttpTransport;
+import com.google.api.client.http.javanet.NetHttpTransport;
 import com.google.auth.http.HttpTransportFactory;
 import com.google.auth.oauth2.GoogleCredentials;
 import com.google.genai.Client;
@@ -183,10 +187,10 @@ public abstract class AbstractGemini extends Task {
         return new ProxiedTransportFactory(resolved);
     }
 
-    // Builds a single pooled transport lazily and shares it across create() calls; close() releases it.
+    // google-auth calls create() on every token refresh; sharing one transport per run avoids leaking connection pools.
     static final class ProxiedTransportFactory implements HttpTransportFactory, Closeable {
         private final ResolvedProxy resolved;
-        private Apache5HttpTransport transport;
+        private HttpTransport transport;
 
         ProxiedTransportFactory(ResolvedProxy resolved) {
             this.resolved = resolved;
@@ -195,26 +199,42 @@ public abstract class AbstractGemini extends Task {
         @Override
         public synchronized HttpTransport create() {
             if (transport == null) {
-                var proxyHost = new HttpHost(resolved.host(), resolved.port());
-                var clientBuilder = Apache5HttpTransport.newDefaultHttpClientBuilder()
-                    .setRoutePlanner(new MetadataBypassRoutePlanner(proxyHost));
-                if (resolved.hasCredentials()) {
-                    var provider = new BasicCredentialsProvider();
-                    provider.setCredentials(
-                        new AuthScope(resolved.host(), resolved.port()),
-                        new UsernamePasswordCredentials(resolved.username(), resolved.password().toCharArray())
-                    );
-                    clientBuilder.setDefaultCredentialsProvider(provider);
-                }
-                transport = new Apache5HttpTransport(clientBuilder.build());
+                transport = resolved.type() == Proxy.Type.SOCKS ? socksTransport() : httpTransport();
             }
             return transport;
+        }
+
+        // The JDK connection factory handles SOCKS natively, whereas the Apache transport can only talk HTTP proxies.
+        private HttpTransport socksTransport() {
+            var socksProxy = new Proxy(Proxy.Type.SOCKS, new InetSocketAddress(resolved.host(), resolved.port()));
+            return new NetHttpTransport.Builder()
+                .setConnectionFactory(url -> openConnection(url, socksProxy))
+                .build();
+        }
+
+        static HttpURLConnection openConnection(URL url, Proxy socksProxy) throws IOException {
+            return (HttpURLConnection) url.openConnection(METADATA_SERVER_HOSTS.contains(url.getHost()) ? Proxy.NO_PROXY : socksProxy);
+        }
+
+        private HttpTransport httpTransport() {
+            var proxyHost = new HttpHost(resolved.host(), resolved.port());
+            var clientBuilder = Apache5HttpTransport.newDefaultHttpClientBuilder()
+                .setRoutePlanner(new MetadataBypassRoutePlanner(proxyHost));
+            if (resolved.hasCredentials()) {
+                var provider = new BasicCredentialsProvider();
+                provider.setCredentials(
+                    new AuthScope(resolved.host(), resolved.port()),
+                    new UsernamePasswordCredentials(resolved.username(), resolved.password().toCharArray())
+                );
+                clientBuilder.setDefaultCredentialsProvider(provider);
+            }
+            return new Apache5HttpTransport(clientBuilder.build());
         }
 
         @Override
         public synchronized void close() throws IOException {
             if (transport != null) {
-                transport.shutdown();
+                transport.shutdown(); // no-op for NetHttpTransport
                 transport = null;
             }
         }

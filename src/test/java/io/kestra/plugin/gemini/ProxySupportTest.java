@@ -1,12 +1,18 @@
 package io.kestra.plugin.gemini;
 
+import java.io.IOException;
+import java.net.InetAddress;
 import java.net.InetSocketAddress;
 import java.net.Proxy;
+import java.net.ServerSocket;
+import java.net.URL;
 import java.nio.charset.StandardCharsets;
 import java.util.Base64;
 import java.util.List;
 import java.util.Optional;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.TimeUnit;
 
 import org.apache.hc.core5.http.HttpHost;
 import org.junit.jupiter.api.AfterEach;
@@ -15,6 +21,7 @@ import org.junit.jupiter.api.Test;
 
 import com.google.api.client.http.GenericUrl;
 import com.google.api.client.http.HttpResponseException;
+import com.google.api.client.http.javanet.NetHttpTransport;
 import com.google.genai.types.HttpOptions;
 import com.sun.net.httpserver.HttpServer;
 
@@ -219,5 +226,40 @@ class ProxySupportTest {
         assertThat(planner.determineProxy(new HttpHost("http", "169.254.169.254", 80), null), nullValue());
         assertThat(planner.determineProxy(new HttpHost("http", "metadata.google.internal", 80), null), nullValue());
         assertThat(planner.determineProxy(new HttpHost("https", "oauth2.googleapis.com", 443), null), is(proxyHost));
+    }
+
+    @Test
+    void socksFactoryRoutesThroughSocksExceptMetadataHosts() throws Exception {
+        try (var socksServer = new ServerSocket(0, 1, InetAddress.getLoopbackAddress())) {
+            var resolved = new AbstractGemini.ResolvedProxy(Proxy.Type.SOCKS, "127.0.0.1", socksServer.getLocalPort(), null, null);
+            var socks = new Proxy(Proxy.Type.SOCKS, new InetSocketAddress("127.0.0.1", socksServer.getLocalPort()));
+
+            try (var factory = AbstractGemini.proxiedTransportFactory(resolved)) {
+                assertThat(factory.create(), instanceOf(NetHttpTransport.class));
+                assertThat(factory.create() == factory.create(), is(true));
+            }
+
+            // A non-metadata URL must open a connection to the SOCKS server, starting with the SOCKS5 greeting.
+            var firstByte = new CompletableFuture<Integer>();
+            var acceptor = new Thread(() ->
+            {
+                try (var client = socksServer.accept()) {
+                    firstByte.complete(client.getInputStream().read());
+                } catch (Exception e) {
+                    firstByte.completeExceptionally(e);
+                }
+            });
+            acceptor.start();
+            var viaProxy = AbstractGemini.ProxiedTransportFactory.openConnection(new URL("http://oauth.test/token"), socks);
+            viaProxy.setConnectTimeout(5000);
+            assertThrows(IOException.class, viaProxy::connect);
+            assertThat(firstByte.get(5, TimeUnit.SECONDS), is(5));
+
+            // Metadata hosts are opened without a proxy, so nothing reaches the SOCKS server.
+            for (var host : List.of("169.254.169.254", "metadata.google.internal")) {
+                var direct = AbstractGemini.ProxiedTransportFactory.openConnection(new URL("http://" + host + "/token"), socks);
+                assertThat(direct.usingProxy(), is(false));
+            }
+        }
     }
 }
