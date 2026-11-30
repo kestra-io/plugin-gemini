@@ -4,7 +4,6 @@ import java.util.List;
 import java.util.Objects;
 import java.util.Optional;
 
-import com.google.genai.Client;
 import com.google.genai.types.GenerateContentConfig;
 import com.google.genai.types.GenerateContentResponse;
 import com.google.genai.types.Part;
@@ -12,6 +11,7 @@ import com.google.genai.types.Part;
 import io.kestra.core.models.annotations.Example;
 import io.kestra.core.models.annotations.Metric;
 import io.kestra.core.models.annotations.Plugin;
+import io.kestra.core.models.annotations.PluginProperty;
 import io.kestra.core.models.executions.metrics.Counter;
 import io.kestra.core.models.property.Property;
 import io.kestra.core.models.tasks.RunnableTask;
@@ -25,7 +25,6 @@ import lombok.Getter;
 import lombok.NoArgsConstructor;
 import lombok.ToString;
 import lombok.experimental.SuperBuilder;
-import io.kestra.core.models.annotations.PluginProperty;
 
 @SuperBuilder
 @ToString
@@ -112,12 +111,11 @@ public class StructuredOutputCompletion extends AbstractGemini implements Runnab
     @Override
     public Output run(RunContext runContext) throws Exception {
 
-        var renderedApiKey = runContext.render(apiKey).as(String.class).orElseThrow();
         var renderedModel = runContext.render(model).as(String.class).orElseThrow();
         var renderedPrompt = runContext.render(prompt).as(String.class).orElseThrow();
         var responseSchema = runContext.render(jsonResponseSchema).as(String.class).orElseThrow();
 
-        try (var client = Client.builder().apiKey(renderedApiKey).build()) {
+        try (var client = client(runContext)) {
             // Configure generation settings, including the response schema and MIME type
             final GenerateContentConfig generationConfig = GenerateContentConfig.builder()
                 .responseMimeType(APPLICATION_JSON)
@@ -136,6 +134,8 @@ public class StructuredOutputCompletion extends AbstractGemini implements Runnab
             return StructuredOutputCompletion.Output.builder()
                 .predictions(predictions)
                 .build();
+        } catch (RuntimeException e) {
+            throw translateProxyFailure(e);
         }
     }
 

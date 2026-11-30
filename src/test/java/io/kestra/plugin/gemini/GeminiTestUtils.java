@@ -2,9 +2,9 @@ package io.kestra.plugin.gemini;
 
 import java.util.Set;
 
-import com.google.genai.errors.ApiException;
-
 import org.junit.jupiter.api.Assumptions;
+
+import com.google.genai.errors.ApiException;
 
 /**
  * Helpers for the live Gemini integration tests.
@@ -38,8 +38,10 @@ final class GeminiTestUtils {
             throw e;
         } catch (IllegalArgumentException e) {
             String message = e.getMessage();
-            if (message != null
-                && (message.contains(FINISH_REASON_MESSAGE) || NON_OK_FINISH_REASONS.stream().anyMatch(message::contains))) {
+            if (
+                message != null
+                    && (message.contains(FINISH_REASON_MESSAGE) || NON_OK_FINISH_REASONS.stream().anyMatch(message::contains))
+            ) {
                 Assumptions.abort("Skipping: Gemini refused the request with a non-OK finish reason: " + message);
             }
             throw e;

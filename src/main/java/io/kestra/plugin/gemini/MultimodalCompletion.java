@@ -6,7 +6,6 @@ import java.net.URI;
 import java.util.List;
 import java.util.Optional;
 
-import com.google.genai.Client;
 import com.google.genai.types.FinishReason;
 import com.google.genai.types.Part;
 
@@ -14,6 +13,7 @@ import io.kestra.core.exceptions.IllegalVariableEvaluationException;
 import io.kestra.core.models.annotations.Example;
 import io.kestra.core.models.annotations.Metric;
 import io.kestra.core.models.annotations.Plugin;
+import io.kestra.core.models.annotations.PluginProperty;
 import io.kestra.core.models.executions.metrics.Counter;
 import io.kestra.core.models.flows.State;
 import io.kestra.core.models.property.Property;
@@ -26,7 +26,6 @@ import lombok.*;
 import lombok.experimental.SuperBuilder;
 
 import static io.kestra.core.utils.Rethrow.throwFunction;
-import io.kestra.core.models.annotations.PluginProperty;
 
 @SuperBuilder
 @ToString
@@ -135,11 +134,10 @@ public class MultimodalCompletion extends AbstractGemini implements RunnableTask
     @Override
     public Output run(RunContext runContext) throws Exception {
 
-        var rApiKey = runContext.render(apiKey).as(String.class).orElseThrow();
         var rModel = runContext.render(model).as(String.class).orElseThrow();
         var rContents = runContext.render(contents).asList(Content.class);
 
-        try (var client = Client.builder().apiKey(rApiKey).build()) {
+        try (var client = client(runContext)) {
             var response = client.models.generateContent(
                 rModel,
                 rContents.stream().map(throwFunction(c -> toGeminiContent(runContext, c))).toList(),
@@ -211,6 +209,8 @@ public class MultimodalCompletion extends AbstractGemini implements RunnableTask
             }
 
             return output.build();
+        } catch (RuntimeException e) {
+            throw translateProxyFailure(e);
         }
     }
 

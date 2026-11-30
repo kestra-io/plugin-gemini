@@ -8,6 +8,7 @@ import org.apache.commons.lang3.StringUtils;
 
 import com.google.genai.Client;
 import com.google.genai.errors.GenAiIOException;
+import com.google.genai.types.ClientOptions;
 import com.google.genai.types.GenerateVideosConfig;
 import com.google.genai.types.GenerateVideosOperation;
 import com.google.genai.types.GenerateVideosSource;
@@ -198,7 +199,10 @@ public class VideoGeneration extends AbstractGemini implements RunnableTask<Vide
 
         runContext.logger().info("Starting video generation with prompt: {}", rPrompt);
 
-        try (var client = toClient(runContext)) {
+        var resolvedProxy = resolveProxy(runContext);
+        var transportFactory = resolvedProxy.map(AbstractGemini::proxiedTransportFactory).orElse(null);
+        // Resources close in reverse order: the genai client first, then the shared OAuth transport.
+        try (transportFactory; var client = toClient(runContext, rVertexAI, resolvedProxy, transportFactory)) {
 
             var config = toGenerateVideosConfig(runContext);
             var videoSource = toGenerateVideoSource(rPrompt);
@@ -217,6 +221,8 @@ public class VideoGeneration extends AbstractGemini implements RunnableTask<Vide
                 .videoUri(generatedVideo.uri())
                 .mimeType(generatedVideo.mimeType())
                 .metadata(generateVideosOperation.metadata()).build();
+        } catch (RuntimeException e) {
+            throw translateProxyFailure(e);
         }
     }
 
@@ -234,16 +240,19 @@ public class VideoGeneration extends AbstractGemini implements RunnableTask<Vide
         }
     }
 
-    private Client toClient(final RunContext runContext) throws IllegalVariableEvaluationException {
-        var rApiKey = runContext.render(apiKey).as(String.class).orElseThrow();
-        var rVertexAI = runContext.render(vertexAI).as(Boolean.class).orElse(false);
+    private Client toClient(final RunContext runContext, boolean rVertexAI, Optional<ResolvedProxy> resolvedProxy, ProxiedTransportFactory transportFactory) throws IllegalVariableEvaluationException {
         var clientBuilder = Client.builder().vertexAI(rVertexAI);
+        resolvedProxy.map(AbstractGemini::toProxyOptions)
+            .ifPresent(options -> clientBuilder.clientOptions(ClientOptions.builder().proxyOptions(options).build()));
 
         if (rVertexAI) {
             clientBuilder.project(runContext.render(project).as(String.class).orElseThrow())
                 .location(runContext.render(location).as(String.class).orElseThrow());
+            if (transportFactory != null) {
+                clientBuilder.credentials(proxiedApplicationDefaultCredentials(transportFactory));
+            }
         } else {
-            clientBuilder.apiKey(rApiKey);
+            clientBuilder.apiKey(renderApiKey(runContext));
         }
 
         return clientBuilder.build();
