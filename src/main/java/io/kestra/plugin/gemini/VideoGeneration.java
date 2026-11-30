@@ -8,6 +8,7 @@ import org.apache.commons.lang3.StringUtils;
 
 import com.google.genai.Client;
 import com.google.genai.errors.GenAiIOException;
+import com.google.genai.types.ClientOptions;
 import com.google.genai.types.GenerateVideosConfig;
 import com.google.genai.types.GenerateVideosOperation;
 import com.google.genai.types.GenerateVideosSource;
@@ -235,15 +236,18 @@ public class VideoGeneration extends AbstractGemini implements RunnableTask<Vide
     }
 
     private Client toClient(final RunContext runContext) throws IllegalVariableEvaluationException {
-        var rApiKey = runContext.render(apiKey).as(String.class).orElseThrow();
         var rVertexAI = runContext.render(vertexAI).as(Boolean.class).orElse(false);
         var clientBuilder = Client.builder().vertexAI(rVertexAI);
+        var resolvedProxy = resolveProxy(runContext);
+        resolvedProxy.map(AbstractGemini::toProxyOptions)
+            .ifPresent(options -> clientBuilder.clientOptions(ClientOptions.builder().proxyOptions(options).build()));
 
         if (rVertexAI) {
             clientBuilder.project(runContext.render(project).as(String.class).orElseThrow())
                 .location(runContext.render(location).as(String.class).orElseThrow());
+            resolvedProxy.ifPresent(resolved -> clientBuilder.credentials(proxiedApplicationDefaultCredentials(resolved)));
         } else {
-            clientBuilder.apiKey(rApiKey);
+            clientBuilder.apiKey(runContext.render(apiKey).as(String.class).orElseThrow());
         }
 
         return clientBuilder.build();

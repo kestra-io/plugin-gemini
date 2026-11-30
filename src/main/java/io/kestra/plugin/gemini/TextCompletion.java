@@ -2,11 +2,10 @@ package io.kestra.plugin.gemini;
 
 import java.util.List;
 
-import com.google.genai.Client;
-
 import io.kestra.core.models.annotations.Example;
 import io.kestra.core.models.annotations.Metric;
 import io.kestra.core.models.annotations.Plugin;
+import io.kestra.core.models.annotations.PluginProperty;
 import io.kestra.core.models.executions.metrics.Counter;
 import io.kestra.core.models.property.Property;
 import io.kestra.core.models.tasks.RunnableTask;
@@ -16,7 +15,6 @@ import io.swagger.v3.oas.annotations.media.Schema;
 import jakarta.validation.constraints.NotNull;
 import lombok.*;
 import lombok.experimental.SuperBuilder;
-import io.kestra.core.models.annotations.PluginProperty;
 
 @SuperBuilder
 @ToString
@@ -42,6 +40,27 @@ import io.kestra.core.models.annotations.PluginProperty;
                     apiKey: "{{ secret('GEMINI_API_KEY') }}"
                     model: "gemini-3.8-flash"
                     prompt: What color is the sky? Answer with a unique word and without any punctuation.
+                """
+        ),
+        @Example(
+            title = "Text completion through an authenticated HTTP proxy.",
+            full = true,
+            code = """
+                id: gemini_text_completion_proxy
+                namespace: company.team
+
+                tasks:
+                  - id: text_completion
+                    type: io.kestra.plugin.gemini.TextCompletion
+                    apiKey: "{{ secret('GEMINI_API_KEY') }}"
+                    model: "gemini-3.8-flash"
+                    prompt: What color is the sky? Answer with a unique word and without any punctuation.
+                    proxy:
+                      type: HTTP
+                      address: proxy.example.com
+                      port: 3128
+                      username: "{{ secret('PROXY_USERNAME') }}"
+                      password: "{{ secret('PROXY_PASSWORD') }}"
                 """
         )
     },
@@ -76,11 +95,10 @@ public class TextCompletion extends AbstractGemini implements RunnableTask<TextC
     @Override
     public Output run(RunContext runContext) throws Exception {
 
-        var renderedApiKey = runContext.render(apiKey).as(String.class).orElseThrow();
         var renderedModel = runContext.render(model).as(String.class).orElseThrow();
         var renderedPrompt = runContext.render(prompt).as(String.class).orElseThrow();
 
-        try (var client = Client.builder().apiKey(renderedApiKey).build()) {
+        try (var client = client(runContext)) {
             var response = client.models.generateContent(renderedModel, renderedPrompt, null);
 
             var candidates = response.candidates().orElse(List.of());
