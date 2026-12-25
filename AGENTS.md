@@ -22,6 +22,7 @@ Single-module plugin. Source packages under `io.kestra.plugin`:
 ### Key Plugin Classes
 
 - `io.kestra.plugin.gemini.ChatCompletion`
+- `io.kestra.plugin.gemini.Decide`
 - `io.kestra.plugin.gemini.MultimodalCompletion`
 - `io.kestra.plugin.gemini.StructuredOutputCompletion`
 - `io.kestra.plugin.gemini.TextCompletion`

@@ -1,0 +1,33 @@
+id: decide
+namespace: io.kestra.tests
+
+inputs:
+  - id: baseUrl
+    type: STRING
+
+tasks:
+  - id: decide
+    type: io.kestra.plugin.gemini.Decide
+    apiKey: test-key
+    baseUrl: "{{ inputs.baseUrl }}"
+    input: I was charged twice for my order.
+    questions:
+      team:
+        type: CHOICE
+        instructions: Which team should handle this message?
+        criteria:
+          billing: Payments, invoices, and refunds
+          technical: ""
+
+  - id: route
+    type: io.kestra.plugin.core.flow.Switch
+    value: "{{ outputs.decide.answers.team.choice }}"
+    cases:
+      billing:
+        - id: notify_billing
+          type: io.kestra.plugin.core.log.Log
+          message: Sent to billing
+    defaults:
+      - id: manual_review
+        type: io.kestra.plugin.core.log.Log
+        message: Needs a manual review
